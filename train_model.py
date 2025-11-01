@@ -1,6 +1,7 @@
 """
-Training Script for CRISPR-BERT Model
+Training Script for CRISPR-BERT Model with Conv2D
 Trains on I1, I2, and II4 datasets with early stopping
+Uses custom Conv2D implementation from conv2d_layers.py
 """
 
 import numpy as np
@@ -16,6 +17,60 @@ from sklearn.metrics import confusion_matrix, classification_report
 import os
 import json
 
+# Import custom Conv2D implementation
+from cnn_model import InceptionCNN
+
+
+# ============================================================================
+# Keras Wrapper for Custom Conv2D
+# ============================================================================
+
+class InceptionCNNLayer(layers.Layer):
+    """
+    Custom Keras layer wrapping the Conv2D implementation.
+    Inception-based CNN Branch for CRISPR-BERT.
+    """
+    
+    def __init__(self, **kwargs):
+        super(InceptionCNNLayer, self).__init__(**kwargs)
+        # Initialize the custom Inception CNN
+        self.inception_cnn = InceptionCNN()
+    
+    def call(self, inputs):
+        """
+        Forward pass through Inception CNN.
+        
+        Args:
+            inputs: Tensor of shape (batch, 26, 7)
+        
+        Returns:
+            Output tensor of shape (batch, 26, 80)
+        """
+        # Use tf.py_function to wrap the numpy operations
+        def numpy_forward(x):
+            # Forward pass through custom implementation
+            output = self.inception_cnn.forward(x.numpy())
+            return output.astype(np.float32)
+        
+        # Wrap the numpy function in tf.py_function
+        output = tf.py_function(
+            func=numpy_forward,
+            inp=[inputs],
+            Tout=tf.float32
+        )
+        
+        # Set the shape explicitly since tf.py_function loses shape information
+        output.set_shape([None, 26, 80])
+        
+        return output
+    
+    def compute_output_shape(self, input_shape):
+        return (input_shape[0], 26, 80)
+
+
+# ============================================================================
+# Data Loading and Encoding Functions
+# ============================================================================
 
 def load_multiple_datasets(file_paths):
     """
@@ -67,31 +122,21 @@ def encode_datasets(sgrna_list, dna_list):
     return cnn_inputs, token_ids, segment_ids, position_ids
 
 
+# ============================================================================
+# Model Building Functions
+# ============================================================================
+
 def build_inception_cnn_branch():
     """
-    Build the Inception-based CNN branch.
+    Build the Inception-based CNN branch using custom Conv2D.
     Input: (26, 7) -> Output: (26, 80)
     """
     inputs = layers.Input(shape=(26, 7), name='cnn_input')
     
-    # Inception module with multiple filter sizes
-    # 1x1 conv
-    conv1x1 = layers.Conv1D(20, 1, padding='same', activation='relu')(inputs)
+    # Use custom Inception CNN layer
+    output = InceptionCNNLayer()(inputs)
     
-    # 3x1 conv
-    conv3x1 = layers.Conv1D(20, 3, padding='same', activation='relu')(inputs)
-    
-    # 5x1 conv
-    conv5x1 = layers.Conv1D(20, 5, padding='same', activation='relu')(inputs)
-    
-    # Max pooling + 1x1 conv
-    maxpool = layers.MaxPooling1D(3, strides=1, padding='same')(inputs)
-    pool_conv = layers.Conv1D(20, 1, padding='same', activation='relu')(maxpool)
-    
-    # Concatenate all branches: 20+20+20+20 = 80
-    concat = layers.Concatenate(axis=-1)([conv1x1, conv3x1, conv5x1, pool_conv])
-    
-    model = models.Model(inputs=inputs, outputs=concat, name='cnn_branch')
+    model = models.Model(inputs=inputs, outputs=output, name='cnn_branch')
     return model
 
 
@@ -143,10 +188,10 @@ def build_bert_branch(vocab_size=28, embed_dim=256, num_heads=4, num_layers=2, f
 
 def build_crispr_bert_model():
     """
-    Build the complete CRISPR-BERT model.
+    Build the complete CRISPR-BERT model with custom Conv2D.
     
     Architecture:
-        - CNN Branch: (26, 7) -> (26, 80)
+        - CNN Branch: (26, 7) -> (26, 80) using custom Conv2D
         - BERT Branch: token_ids -> (26, 80)
         - Separate BiGRU layers for each branch
         - Weighted combination (0.2 for CNN, 0.8 for BERT)
@@ -208,6 +253,10 @@ def build_crispr_bert_model():
     return model
 
 
+# ============================================================================
+# Training Callbacks
+# ============================================================================
+
 class AdaptiveBalancingCallback(keras.callbacks.Callback):
     """
     Custom callback for adaptive per-batch reweighting and threshold scheduling.
@@ -264,6 +313,10 @@ class AdaptiveBalancingCallback(keras.callbacks.Callback):
         print(f"\nThreshold schedule saved to 'weight/threshold_schedule.json'")
 
 
+# ============================================================================
+# Metrics Computation
+# ============================================================================
+
 def compute_metrics(y_true, y_pred_probs, y_pred_classes):
     """
     Compute comprehensive classification metrics.
@@ -308,6 +361,10 @@ def compute_metrics(y_true, y_pred_probs, y_pred_classes):
     return metrics
 
 
+# ============================================================================
+# Main Training Function
+# ============================================================================
+
 def train_crispr_bert(datasets=['datasets/sam.txt'],
                       epochs=30,
                       batch_size=256,
@@ -315,7 +372,7 @@ def train_crispr_bert(datasets=['datasets/sam.txt'],
                       patience=5,
                       class_weights=None):
     """
-    Train CRISPR-BERT model on dataset.
+    Train CRISPR-BERT model on dataset with custom Conv2D.
     
     Args:
         datasets: List of dataset file paths
@@ -326,7 +383,7 @@ def train_crispr_bert(datasets=['datasets/sam.txt'],
         class_weights: Optional class weights for handling imbalance
     """
     print("=" * 60)
-    print("CRISPR-BERT Training")
+    print("CRISPR-BERT Training with Custom Conv2D")
     print("=" * 60)
     
     # Load datasets
@@ -363,7 +420,7 @@ def train_crispr_bert(datasets=['datasets/sam.txt'],
     print(f"Class distribution - Val: {np.bincount(y_val.astype(int))}")
     
     # Build model
-    print("\n[4/5] Building model...")
+    print("\n[4/5] Building model with custom Conv2D...")
     model = build_crispr_bert_model()
     model.summary()
     
@@ -445,7 +502,7 @@ def train_crispr_bert(datasets=['datasets/sam.txt'],
                                 target_names=['Class 0', 'Class 1']))
     
     # Model weights are not saved - using random initialization for each training run
-    print("\nTraining complete. Model starts with random weights each run.")
+    print("\nTraining complete. Model uses custom Conv2D implementation.")
     
     return model, history, val_metrics
 

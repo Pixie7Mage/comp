@@ -1,6 +1,6 @@
 """
-CNN Model for CRISPR Off-Target Prediction
-Built from scratch using the architecture from Figure S4
+File 1: conv2d_layers.py
+Custom Conv2D implementation from scratch
 """
 
 import numpy as np
